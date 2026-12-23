@@ -8,7 +8,7 @@ const USER_ID = "00000000-0000-4000-8000-000000000000";
 
 const CHALLENGE = "c84d1c63-edad-4ecd-83d4-c226df184636";
 const REDIRECT_URL = `https://auth.strongapp.com/auth/mfa/${CHALLENGE}`;
-const CALLBACK_URL = "https://strong-mcp.local/mfa-callback";
+const CALLBACK_URL = "strongapp://auth";
 
 const FORM_HTML = `<form id="verifyForm" method="post">
 <input id="codeInput" name="Code" />
@@ -159,5 +159,76 @@ describe("submitMfaCode()", () => {
         deviceId: "dev-1",
       }),
     ).rejects.toThrow(/missing accessToken\/refreshToken/i);
+  });
+
+  it("handles data-redirect attribute with HTML-encoded ampersands", async () => {
+    const html = `<button id="returnBtn" data-redirect="${CALLBACK_URL}?challenge=${CHALLENGE}&amp;token=CfDJ8AsQ%2Bblob%3D">Return</button><script>var openStrong = function () { window.location = document.getElementById("returnBtn").getAttribute("data-redirect"); };</script>`;
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlRes(200, FORM_HTML, ["session=abc; Path=/"]))
+      .mockResolvedValueOnce(htmlRes(200, html))
+      .mockResolvedValueOnce(
+        jsonRes(200, {
+          accessToken: TOKEN,
+          refreshToken: "refresh-data-redirect",
+          expiresIn: 1200,
+          userId: USER_ID,
+        }),
+      );
+    const result = await submitMfaCode(fetchImpl as any, {
+      redirectUrl: REDIRECT_URL,
+      challenge: CHALLENGE,
+      code: "609575",
+      deviceId: "dev-1",
+    });
+    expect(result.refreshToken).toBe("refresh-data-redirect");
+  });
+
+  it("handles HTTP 302 Location redirect to strongapp://", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlRes(200, FORM_HTML, ["session=abc; Path=/"]))
+      .mockResolvedValueOnce({
+        status: 302,
+        text: async () => "",
+        headers: {
+          getSetCookie: () => [],
+          get: (h: string) =>
+            h.toLowerCase() === "location"
+              ? `${CALLBACK_URL}?challenge=${CHALLENGE}&token=abc`
+              : null,
+        },
+      })
+      .mockResolvedValueOnce(
+        jsonRes(200, {
+          accessToken: TOKEN,
+          refreshToken: "refresh-302",
+          expiresIn: 1200,
+          userId: USER_ID,
+        }),
+      );
+    const result = await submitMfaCode(fetchImpl as any, {
+      redirectUrl: REDIRECT_URL,
+      challenge: CHALLENGE,
+      code: "770319",
+      deviceId: "dev-1",
+    });
+    expect(result.refreshToken).toBe("refresh-302");
+  });
+
+  it("surfaces notice-text from form when redirect is missing", async () => {
+    const errHtml = `${FORM_HTML}<div class="notice-text">Invalid code entered.</div>`;
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlRes(200, FORM_HTML, ["session=abc; Path=/"]))
+      .mockResolvedValueOnce(htmlRes(200, errHtml));
+    await expect(
+      submitMfaCode(fetchImpl as any, {
+        redirectUrl: REDIRECT_URL,
+        challenge: CHALLENGE,
+        code: "000000",
+        deviceId: "dev-1",
+      }),
+    ).rejects.toThrow(/Invalid code entered/i);
   });
 });
